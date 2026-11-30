@@ -32,8 +32,8 @@ def validate_timeline(tl, items, tag):
         if e.get('warmup'):
             # 热身"准备"：只有一段 guide（边听边摆姿势），没有 set，不再重复一遍
             check(f'{tag} 条目{i} 热身只有 1 段', len(segs) == 1, [s['kind'] for s in segs])
-            check(f'{tag} 条目{i} 热身时长 = max(上一个 rest, 引导时长, duration)',
-                  g['secs'] == max(prev_rest, W.guide_secs(e, g['mode']), e['duration']), g['secs'])
+            check(f'{tag} 条目{i} 热身时长 = max(上一个 rest, 引导时长(不倒数), duration)',
+                  g['secs'] == max(prev_rest, W.guide_secs(e, g['mode'], countdown=False), e['duration']), g['secs'])
         else:
             check(f'{tag} 条目{i} set 数 = sets', sum(1 for s in segs if s['kind'] == 'set') == e['sets'])
             check(f'{tag} 条目{i} rest 数 = sets-1', sum(1 for s in segs if s['kind'] == 'rest') == (e['sets'] - 1 if e['rest'] else 0))
@@ -80,7 +80,7 @@ for goal in W.get_goals(None):
                         check(f'{tag} 重复动作不再讲解', False, (key, sg['mode']))
                         break
                 check(f'{tag} 详细 guide 含讲解时长', all(
-                    sg['secs'] >= W.guide_secs(p.items[sg['ex']][0], W.DETAILED)
+                    sg['secs'] >= W.guide_secs(p.items[sg['ex']][0], W.DETAILED, countdown=not p.items[sg['ex']][0].get('warmup'))
                     for sg in p.timeline if sg['kind'] == 'guide' and sg['mode'] == W.DETAILED))
         check(f'[{goal} {d}min] 没有记录时 自动 = 详细', secs_by_mode[W.AUTO] == secs_by_mode[W.DETAILED], secs_by_mode)
         pd = W.build_plan(d, goal, mode=W.DETAILED)

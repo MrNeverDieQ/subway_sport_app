@@ -104,7 +104,7 @@ g2 = next(i for i, sg in enumerate(tl) if i > 0 and sg['kind'] == 'guide' and tl
 eg.seg_index = g2; eg._start_segment()
 ex2 = plan.entries[tl[g2]['ex']]
 check('一组之后的 guide：放松 + 下一个动作 + 名 + 讲解', pg.last_clips == [SYS('放松'), SYS('下一个动作'), V.name_clip(ex2), ex2['audio']], pg.last_clips)
-check('guide 时长 ≥ 说完 + 停顿 + 倒数', all(sg['secs'] >= V.guide_secs(plan.entries[sg['ex']], sg['mode'] == DETAILED) for sg in tl if sg['kind'] == 'guide'))
+check('guide 时长 ≥ 说完 + 停顿 (+ 倒数)', all(sg['secs'] >= V.guide_secs(plan.entries[sg['ex']], sg['mode'] == DETAILED, countdown=counts_down(i)) for i, sg in enumerate(tl) if sg['kind'] == 'guide'))
 
 # ------------------------------------------------------------ 2. 引擎：跳过语义
 plan2 = build_plan(15, '力量训练', mode=SHORT)

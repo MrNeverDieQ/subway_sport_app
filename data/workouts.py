@@ -53,11 +53,11 @@ def get_goals(duration):
 #       不再"讲解完 → 开始 → 再站 10 秒"重复两遍。
 # ------------------------------------------------------------
 
-def guide_secs(entry, mode):
-    """一个条目在该模式下的引导时长（不含吸收上一个 rest 的部分）：说完 + 停顿 + 倒数。"""
+def guide_secs(entry, mode, countdown=True):
+    """一个条目在该模式下的引导时长（不含吸收上一个 rest 的部分）：说完 + 停顿 + 倒数；热身 guide 不倒数。"""
     if not entry.get("audio"):
         return GUIDE_MIN_SECS
-    return max(GUIDE_MIN_SECS, voice_script.guide_secs(entry, mode == DETAILED))
+    return max(GUIDE_MIN_SECS, voice_script.guide_secs(entry, mode == DETAILED, countdown))
 
 
 def build_timeline(items, modes):
@@ -75,11 +75,12 @@ def build_timeline(items, modes):
         if key in seen:
             mode = SHORT          # 同一次训练里已经讲过，不再重复
         seen.add(key)
-        pre = max(prev_rest, guide_secs(e, mode))
         if e.get("warmup"):
+            pre = max(prev_rest, guide_secs(e, mode, countdown=False))
             timeline.append({"kind": "guide", "ex": i, "set": 0, "secs": max(pre, e["duration"]), "mode": mode})
             prev_rest = e["rest"]
             continue
+        pre = max(prev_rest, guide_secs(e, mode))
         timeline.append({"kind": "guide", "ex": i, "set": 0, "secs": pre, "mode": mode})
         for k in range(e["sets"]):
             timeline.append({"kind": "set", "ex": i, "set": k, "secs": e["duration"], "mode": mode})

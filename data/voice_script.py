@@ -150,10 +150,11 @@ def speech_secs(clips):
     return sum(clip_secs(c) for c in clips) + CLIP_GAP * (len(clips) - 1)
 
 
-def guide_secs(entry, detailed):
+def guide_secs(entry, detailed, countdown=True):
     """
-    一个条目的引导段需要多长：说完所有短句 + 停顿 + 倒数。
+    一个条目的引导段需要多长：说完所有短句 + 停顿 (+ 倒数)。
     按最长的开头（放松 + 下一个动作）估，首个条目会多出一两秒空白，无妨。
+    countdown=False 用于热身 guide：后面不接 set、不倒数，说完停一下就进下一个动作。
     """
     speech = speech_secs(guide_clips(entry, detailed, first=False, after_set=True))
-    return int(math.ceil(speech + GUIDE_PAUSE_SECS + COUNTDOWN_SECS))
+    return int(math.ceil(speech + GUIDE_PAUSE_SECS + (COUNTDOWN_SECS if countdown else 0)))

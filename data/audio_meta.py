@@ -3,8 +3,9 @@
 #
 # 路径规则（相对 audio/ 目录）：
 #   neck/右侧集群.mp3      动作完整讲解，training_blocks 里的 audio 字段
-#   neck/右侧集群_短.mp3   动作简短提示（熟手模式用），由 audio 字段自动推导
-#   sys/开始.mp3           公共短句：开始 / 休息 / 下一个 / 第2组…第N组 / 最后一组 / 训练完成
+#   neck/右侧集群_短.mp3   动作简短提示（一句姿势描述），由 audio 字段自动推导
+#   neck/右侧集群_名.mp3   动作名朗读（"右侧集群。"），由 audio 字段自动推导
+#   sys/开始.mp3           公共短句，文本见 data/voice_script.py SYS_TEXT
 #
 # 时长表 audio/durations.json 由 tools/audio_durations.py 生成，用于估算引导阶段长度。
 # ============================================================
@@ -30,6 +31,12 @@ def short_variant(rel):
     """neck/右侧集群.mp3 → neck/右侧集群_短.mp3"""
     stem, ext = os.path.splitext(rel)
     return f'{stem}_短{ext}'
+
+
+def name_variant(rel):
+    """neck/右侧集群.mp3 → neck/右侧集群_名.mp3"""
+    stem, ext = os.path.splitext(rel)
+    return f'{stem}_名{ext}'
 
 
 def sys_clip(name):

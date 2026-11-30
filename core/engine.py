@@ -7,12 +7,11 @@
 # 所有"什么时候播哪句话、什么时候响提示音、何时算完成"的规则都在这里，界面只负责显示。
 # ============================================================
 
-from data import audio_meta, history
+from data import history, voice_script
+from data.voice_script import REST_CLIP, FINISH_CLIP  # noqa: F401  (测试与播放端沿用这两个名字)
 from data.workouts import DETAILED
 
 GUIDE, SET, REST = 'guide', 'set', 'rest'
-REST_CLIP = '放松提示.mp3'          # 休息开始时的短句
-FINISH_CLIP = audio_meta.sys_clip('训练完成')
 RECORD_RATIO = 0.5                  # 中途退出时真实练够这个比例就算练过
 
 
@@ -21,29 +20,11 @@ def is_detailed(seg, ex):
     return seg['kind'] == GUIDE and seg['mode'] == DETAILED and bool(ex.get('audio'))
 
 
-def guide_clips(seg, ex):
-    """guide 段要播的短句：详细模式播完整讲解；简短模式播 下一个 + 短提示（首个动作不播 下一个）。"""
-    first = seg['ex'] == 0
-    clips = [] if first else [audio_meta.sys_clip('下一个')]
-    if is_detailed(seg, ex):
-        clips.append(ex['audio'])
-    elif ex.get('audio'):
-        clips.append(audio_meta.short_variant(ex['audio']))
-    return clips
-
-
-def set_clips(seg, ex):
-    """set 段开头的短句：第 1 组播 开始，之后播 第N组 / 最后一组。"""
-    k = seg['set']
-    if k == 0:
-        return [audio_meta.sys_clip('开始')]
-    return [audio_meta.sys_clip(audio_meta.set_clip(k + 1, ex['sets']))]
-
-
 class Engine:
     """
     plan:   Plan.to_dict() 的结果（entries / timeline / total_secs / blocks）
-    player: 实现 play_sequence(clips, then=None) / start_loop(rel) / beep(final=False) / stop()
+    player: 实现 play_sequence(clips, then=None) / say(clips) / start_loop(rel) / beep(final=False) / stop()
+            play_sequence 先停掉正在播的一切再串播；say 只是把短句排进队列，不打断循环音（组内提醒用）
     """
 
     def __init__(self, plan, player, record=True):
@@ -114,10 +95,14 @@ class Engine:
         if self.remaining <= 0:
             self._advance(1)
             return
-        if self.remaining == 1:
-            self.player.beep(final=True)
-        elif 2 <= self.remaining <= 5:
-            self.player.beep()
+        cue = self._mid_cue()
+        if cue:
+            self.player.say(cue)
+        if self._counts_down():
+            if self.remaining == 1:
+                self.player.beep(final=True)
+            elif 2 <= self.remaining <= voice_script.COUNTDOWN_SECS:
+                self.player.beep()
 
     def skip(self):
         """跳过当前段；跳过一组动作时连带跳过紧跟的组间休息。"""
@@ -139,6 +124,43 @@ class Engine:
         self.seg_index += n
         self._start_segment()
 
+    def _prev(self):
+        return self.timeline[self.seg_index - 1] if 0 < self.seg_index <= len(self.timeline) else None
+
+    def _next(self):
+        i = self.seg_index + 1
+        return self.timeline[i] if i < len(self.timeline) else None
+
+    def _counts_down(self):
+        """这段末尾要不要倒数：组和休息都要；guide 只在后面紧接一组时要（热身 guide 后面是下一个 guide，不倒数）。"""
+        seg = self.segment
+        if seg['kind'] != GUIDE:
+            return True
+        nxt = self._next()
+        return nxt is not None and nxt['kind'] == SET
+
+    def _mid_cue(self):
+        seg = self.segment
+        if seg['kind'] == SET:
+            return voice_script.set_cue(seg['secs'], self.remaining)
+        if seg['kind'] == REST:
+            return voice_script.rest_cue(self.entries[seg['ex']], seg['set'], seg['secs'], self.remaining)
+        return None
+
+    def segment_clips(self):
+        """当前段开头要说的短句（guide / set / rest）。"""
+        seg = self.segment
+        ex = self.entries[seg['ex']]
+        if seg['kind'] == GUIDE:
+            prev = self._prev()
+            return voice_script.guide_clips(ex, is_detailed(seg, ex), first=self.seg_index == 0,
+                                            after_set=prev is not None and prev['kind'] == SET)
+        if seg['kind'] == SET:
+            prev = self._prev()
+            rest_before = prev['secs'] if prev is not None and prev['kind'] == REST else 0
+            return voice_script.set_clips(ex, seg['set'], rest_before)
+        return voice_script.rest_clips()
+
     def _start_segment(self):
         seg = self.segment
         self.version += 1
@@ -147,20 +169,16 @@ class Engine:
             return
         self.remaining = seg['secs']
         ex = self.entries[seg['ex']]
-        if seg['kind'] == GUIDE:
-            self.player.play_sequence(guide_clips(seg, ex))
-        elif seg['kind'] == SET:
-            loop = ex.get('audio_loop')
-            if loop:
-                self.player.play_sequence(set_clips(seg, ex), then=lambda: self.player.start_loop(loop))
-            else:
-                self.player.play_sequence(set_clips(seg, ex))
+        clips = self.segment_clips()
+        loop = ex.get('audio_loop') if seg['kind'] == SET else None
+        if loop:
+            self.player.play_sequence(clips, then=lambda: self.player.start_loop(loop))
         else:
-            self.player.play_sequence([REST_CLIP])
+            self.player.play_sequence(clips)
 
     def _finish(self):
         self.finished = True
         self.remaining = 0
         if self.record:
             history.record(self.blocks)
-        self.player.play_sequence([FINISH_CLIP])
+        self.player.play_sequence(voice_script.finish_clips())

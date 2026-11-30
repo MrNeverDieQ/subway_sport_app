@@ -1,8 +1,9 @@
 # ============================================================
 # kivy_player.py - 进程内播放器（桌面，以及 Android 上服务起不来时的兜底）
 #
-# 实现 core.engine 需要的播放接口：play_sequence / start_loop / beep / stop。
+# 实现 core.engine 需要的播放接口：play_sequence / say / start_loop / beep / stop。
 # 串播以 on_stop（自然播完）为主，估算时长 + 余量为兜底，两者都用 _seq_gen 防止旧序列串台。
+# say() 只是把短句追加到队列（正在说就等说完，空闲就马上说），不碰循环音；play_sequence() 先停掉一切再说。
 # ============================================================
 
 import os
@@ -33,7 +34,9 @@ class KivyPlayer:
         self._loop_sound = None
         self._loop_event = None
         self._seq_event = None
-        self._seq_gen = 0            # 每次 stop 加一，旧序列的回调据此失效
+        self._seq_gen = 0            # 每次停止串播加一，旧序列的回调据此失效
+        self._queue = []
+        self._then = None
         self.last_clips = []         # 最近一次请求播放的短句（含缺失的），便于测试/排查
         self._beep = _load_beep(os.path.join(audio_meta.AUDIO_DIR, 'beep.wav'))
         self._beep_final = _load_beep(os.path.join(audio_meta.AUDIO_DIR, 'beep_final.wav'))
@@ -41,36 +44,39 @@ class KivyPlayer:
     # ------------------------------------------------------------ 接口
 
     def play_sequence(self, clips, then=None):
-        """依次播放若干音频（相对 audio/ 的路径），缺失的直接跳过；全部播完后调用 then。"""
+        """停掉正在播的一切，依次播放若干音频（相对 audio/ 的路径），缺失的直接跳过；全部播完后调用 then。"""
         self.stop()
-        gen = self._seq_gen
         self.last_clips = list(clips)
-        queue = [c for c in clips if audio_meta.exists(c)]
+        self._queue = [c for c in clips if audio_meta.exists(c)]
+        self._then = then
+        self._start_next()
+
+    def say(self, clips):
+        """把短句排到当前串播之后（空闲则立刻说），不打断循环音。"""
+        self.last_clips = list(clips)
+        self._queue.extend(c for c in clips if audio_meta.exists(c))
+        if self._current_sound is None and self._seq_event is None:
+            self._start_next()
+
+    def _start_next(self, dt=None):
+        gen = self._seq_gen
+        self._seq_event = None
+        if not self._queue:
+            then, self._then = self._then, None
+            if then:
+                then()
+            return
+        rel = self._queue.pop(0)
+        sound = SoundLoader.load(audio_meta.audio_path(rel))
+        if not sound:
+            self._start_next()
+            return
 
         def alive():
             return gen == self._seq_gen
 
-        def start_next(dt=None):
-            self._seq_event = None
-            if not alive():
-                return
-            if not queue:
-                if then:
-                    then()
-                return
-            rel = queue.pop(0)
-            sound = SoundLoader.load(audio_meta.audio_path(rel))
-            if not sound:
-                start_next()
-                return
-            sound.loop = False
-            sound.bind(on_stop=on_clip_end)
-            self._current_sound = sound
-            sound.play()
-            self._seq_event = Clock.schedule_once(force_end, _clip_len(rel, sound) + _CLIP_SLACK)
-
-        def on_clip_end(sound):
-            if alive() and sound is self._current_sound:
+        def on_clip_end(snd):
+            if alive() and snd is self._current_sound:
                 finish_clip()
 
         def force_end(dt):
@@ -82,14 +88,18 @@ class KivyPlayer:
             if self._seq_event:
                 self._seq_event.cancel()
                 self._seq_event = None
-            sound = self._current_sound
+            snd = self._current_sound
             self._current_sound = None
-            if sound:
-                sound.unbind(on_stop=on_clip_end)
-                _release(sound)
-            self._seq_event = Clock.schedule_once(start_next, _CLIP_GAP)
+            if snd:
+                snd.unbind(on_stop=on_clip_end)
+                _release(snd)
+            self._seq_event = Clock.schedule_once(self._start_next, _CLIP_GAP)
 
-        start_next()
+        sound.loop = False
+        sound.bind(on_stop=on_clip_end)
+        self._current_sound = sound
+        sound.play()
+        self._seq_event = Clock.schedule_once(force_end, _clip_len(rel, sound) + _CLIP_SLACK)
 
     def start_loop(self, rel, delay=0):
         """delay 秒后开始循环播放 rel（呼吸循环音）。"""
@@ -113,8 +123,10 @@ class KivyPlayer:
             b.play()
 
     def stop(self):
-        """停掉所有语音与待播事件；之后旧序列的任何回调都不再生效。"""
+        """停掉所有语音、循环音与待播事件；之后旧序列的任何回调都不再生效。"""
         self._seq_gen += 1
+        self._queue = []
+        self._then = None
         for attr in ('_seq_event', '_loop_event'):
             ev = getattr(self, attr)
             if ev:

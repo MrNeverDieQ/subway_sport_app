@@ -1,8 +1,9 @@
 # ============================================================
 # android_player.py - 前台服务进程里的播放器（android.media.MediaPlayer，经 pyjnius）
 #
-# 实现 core.engine 需要的接口 play_sequence / start_loop / beep / stop，另加 poll()：
+# 实现 core.engine 需要的接口 play_sequence / say / start_loop / beep / stop，另加 poll()：
 # 服务主循环每圈调一次 poll()，用它推进串播（不依赖 Java 回调，避免跨线程回调 Python 的麻烦）。
+# say() 只是把短句追加到队列（正在说就等说完，空闲就马上说），不碰循环音；play_sequence() 先停掉一切再说。
 # 一段播完的判定：isPlaying() 变 False（且至少播了 MIN_PLAY 秒），或超过 估算时长 + 余量。
 #
 # 保活静音：Android 的音频输出几秒没声就进 standby，下一声要先把输出通路唤醒，首个提示音会晚
@@ -114,6 +115,12 @@ class MediaPlayerPlayer:
         self._queue = [c for c in clips if audio_meta.exists(c)]
         self._then = then
         self._start_next()
+
+    def say(self, clips):
+        self.last_clips = list(clips)
+        self._queue.extend(c for c in clips if audio_meta.exists(c))
+        if self._mp is None and self._next_at is None:
+            self._start_next()
 
     def _start_next(self):
         self._next_at = None

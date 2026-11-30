@@ -85,6 +85,7 @@ import main as app_main
 from data import history
 from data.workouts import get_durations, get_goals, AUTO, DETAILED, SHORT
 from core.engine import REST_CLIP
+from data.voice_script import REST_READY_AT
 from core.session_files import SessionFiles
 from core import service_loop
 from screens.workout_session import ServiceSession, LocalSession
@@ -150,10 +151,10 @@ class App(app_main.SubwaySportApp):
                 state['last_resting'] = ws.is_resting
                 state['exercise_names'].add(ws.exercise_label.text)
                 seg = ws.segment
+                state['clips'].update(ws.player.last_clips)      # 含段中间 say() 的提醒
                 if seg is not None and seg is not state['seg_prev']:
                     state['seg_prev'] = seg
                     state['kinds'].add(seg['kind'])
-                    state['clips'].update(ws.player.last_clips)
                     ex = ws.exercises[seg['ex']]
                     if ex.get('audio') and ex['audio'] in ws.player.last_clips:
                         state['narrated_sets' if seg['kind'] == 'set' else 'narrated_guides'] += 1
@@ -191,7 +192,7 @@ class App(app_main.SubwaySportApp):
             first = home.plan.entries[0]
             check("首段是 guide", ws.segment['kind'] == 'guide', ws.segment['kind'])
             check("第一个条目", ws.exercise_label.text == first['name'], ws.exercise_label.text)
-            check("详细：首段直接播完整讲解（不播 下一个）", ws.player.last_clips == [first['audio']], ws.player.last_clips)
+            check("详细：首段播 第一个动作 + 动作名 + 完整讲解", ws.player.last_clips == ['sys/第一个动作.mp3', audio_meta.name_variant(first['audio']), first['audio']], ws.player.last_clips)
             check("详细：首段是热身 准备，时长 ≥ 讲解时长 且 ≥ duration", first.get('warmup') and ws.status_label.text == '准备'
                   and ws.segment['secs'] >= max(audio_meta.duration(first['audio']) or 0, first['duration']),
                   (ws.status_label.text, ws.segment['secs']))
@@ -217,7 +218,7 @@ class App(app_main.SubwaySportApp):
             uniq = len({e['name'] for e in ws.exercises})
             check("详细模式：每个动作在 guide 讲解一次", state['narrated_guides'] == uniq, f"{state['narrated_guides']}/{uniq}")
             check("set 段从不播讲解", state['narrated_sets'] == 0, state['narrated_sets'])
-            check("播过 下一个/开始 短句", {'sys/下一个.mp3', 'sys/开始.mp3'} <= state['clips'], sorted(state['clips'])[:6])
+            check("播过 放松/下一个动作/开始/还有十秒 短句", {'sys/放松.mp3', 'sys/下一个动作.mp3', 'sys/开始.mp3', 'sys/还有十秒.mp3'} <= state['clips'], sorted(state['clips'])[:8])
             check("完成时播 训练完成", ws.player.last_clips == ['sys/训练完成.mp3'], ws.player.last_clips)
             h = read_hist()
             check("完成后写入训练记录", set(h) == set(state['blocks1']), sorted(h))
@@ -243,16 +244,17 @@ class App(app_main.SubwaySportApp):
             jump(ws, i)
             ws._on_next_press()
             check("跳过一组：连带跳过休息", ws.seg_index == i + 2 and ws.segment['kind'] != 'rest', f"{i}->{ws.seg_index} {ws.segment['kind']}")
-            g = next(i for i, sg in enumerate(tl) if sg['kind'] == 'guide' and i > 0)
+            g = next(i for i, sg in enumerate(tl) if sg['kind'] == 'guide' and i > 0 and tl[i - 1]['kind'] == 'set')
             jump(ws, g)
-            check("后续 guide 播 下一个 + 短提示", ws.player.last_clips[0] == 'sys/下一个.mp3' and len(ws.player.last_clips) == 2, ws.player.last_clips)
+            exg = ws.exercises[tl[g]['ex']]
+            check("一组之后的简短 guide 播 放松 + 下一个动作 + 名 + 短提示", ws.player.last_clips == ['sys/放松.mp3', 'sys/下一个动作.mp3', audio_meta.name_variant(exg['audio']), audio_meta.short_variant(exg['audio'])], ws.player.last_clips)
             check("后续 guide 状态为 下一个", ws.status_label.text == '下一个', ws.status_label.text)
             ws._on_next_press()
             check("跳过 guide：直接进 set", ws.segment['kind'] == 'set' and ws.segment['set'] == 0, ws.segment)
             check("简短模式：第一组不播讲解", ws.player.last_clips == ['sys/开始.mp3'], ws.player.last_clips)
             r = next(i for i, sg in enumerate(tl) if sg['kind'] == 'rest')
             jump(ws, r)
-            check("休息段播 放松提示", ws.player.last_clips == [REST_CLIP], ws.player.last_clips)
+            check("休息段播 休息 短句", ws.player.last_clips == [REST_CLIP] == ['sys/休息.mp3'], ws.player.last_clips)
             ws._on_next_press()
             check("跳过休息：进入下一组", ws.seg_index == r + 1 and ws.segment['kind'] == 'set', ws.segment)
             # 串播：缺失文件被跳过；自然播完（on_stop）推进到下一段
@@ -345,15 +347,18 @@ class App(app_main.SubwaySportApp):
             tl = ws.timeline
             main = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and ws.exercises[sg['ex']].get('audio_loop'))
             ex = ws.exercises[tl[main]['ex']]
-            # 第 2 组 / 最后一组 短句
+            # 第 2 组 / 最后一组：休息 ≥8 秒，第几组在休息里预告（准备第N组），组开头只说 开始
             jump(ws, main + 2)
-            check("呼吸：第 2 组播 第2组", ws.player.last_clips == ['sys/第2组.mp3'], ws.player.last_clips)
+            check("呼吸：第 2 组（休息够长）只播 开始", ws.player.last_clips == ['sys/开始.mp3'], ws.player.last_clips)
             last = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and sg['ex'] == tl[main]['ex'] and sg['set'] == ex['sets'] - 1)
-            jump(ws, last)
-            check("呼吸：最后一组播 最后一组", ws.player.last_clips == ['sys/最后一组.mp3'], ws.player.last_clips)
+            jump(ws, last - 1)
+            check("呼吸：最后一组前的休息播 休息", ws.player.last_clips == ['sys/休息.mp3'], ws.player.last_clips)
+            for _ in range(tl[last - 1]['secs'] - REST_READY_AT):
+                ws.session.engine.tick()
+            check("呼吸：休息剩 7 秒说 准备最后一组", ws.player.last_clips == ['sys/准备最后一组.mp3'], ws.player.last_clips)
             # 讲解在 guide；第 1 组只播"开始"，紧接着循环音
             jump(ws, main - 1)
-            check("呼吸：主循环前的 guide 播 下一个 + 指导语", ws.player.last_clips == ['sys/下一个.mp3', ex['audio']], ws.player.last_clips)
+            check("呼吸：主循环前的 guide 播 下一个动作 + 名 + 指导语", ws.player.last_clips == ['sys/下一个动作.mp3', audio_meta.name_variant(ex['audio']), ex['audio']], ws.player.last_clips)
             del played[:]
             jump(ws, main)
             check("呼吸：第 1 组只请求 开始", ws.player.last_clips == ['sys/开始.mp3'], ws.player.last_clips)

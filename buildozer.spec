@@ -7,7 +7,7 @@ source.include_exts = py,png,jpg,kv,atlas,otf,ttf,mp4,mp3,wav,json
 source.include_patterns = audio/*,audio/**/*,fonts/*
 source.exclude_dirs = .venv, tests, bin, .buildozer, .github, video/_drafts, audio/_archive
 source.exclude_patterns = AGENT_NOTES.md, Dockerfile, requirements.txt
-version = 1.1
+version = 1.2
 
 requirements = python3,kivy==2.3.0,ffpyplayer
 

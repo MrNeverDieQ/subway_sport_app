@@ -48,26 +48,25 @@ for k, v in result.items():
 sys.path.insert(0, ROOT)
 try:
     from data.training_blocks import TRAINING_BLOCKS
-    from data import audio_meta
+    from data import audio_meta, voice_script
 except ImportError as e:  # noqa: BLE001
     sys.exit(f'跳过对照检查：{e}')
 
-from data.workouts import GUIDE_MIN_SECS
-
-SHORT_MAX = GUIDE_MIN_SECS - 1.5   # "下一个"约 1 秒 + 间隔，短提示最长这么久才放得进最短的过渡
-no_short, short_long, max_sets = [], [], 1
+SHORT_MAX = 6.0   # 短提示应是一句话；太长说明 short 字段写成了讲解
+missing, short_long, max_sets = [], [], voice_script.MIN_SET_CLIPS
 for name, block in TRAINING_BLOCKS.items():
     for e in block.get('warmup', []) + block['exercises'] + block.get('cooldown', []):
         max_sets = max(max_sets, e['sets'])
         a = e.get('audio')
         if not a:
             continue
+        for rel in (a, audio_meta.short_variant(a), audio_meta.name_variant(a)):
+            if rel not in result:
+                missing.append(rel)
         sv = audio_meta.short_variant(a)
-        if sv not in result:
-            no_short.append(sv)
-        elif result[sv] > SHORT_MAX:
+        if sv in result and result[sv] > SHORT_MAX:
             short_long.append(f'{sv}  {result[sv]:.1f}s > {SHORT_MAX}s')
-sys_needed = ['开始', '下一个', '训练完成', '最后一组'] + [f'第{i}组' for i in range(2, max_sets + 1)]
+sys_needed = list(voice_script.SYS_TEXT) + [f'第{i}组' for i in range(2, max_sets + 1)] + [f'准备第{i}组' for i in range(2, max_sets + 1)]
 no_sys = [audio_meta.sys_clip(n) for n in sys_needed if audio_meta.sys_clip(n) not in result]
 
 def report(title, items):
@@ -75,6 +74,6 @@ def report(title, items):
     for it in items:
         print(f'  {it}')
 
-report('缺少短提示 _短（简短模式和过渡时只会播"下一个"）', no_short)
-report(f'短提示太长（过渡最短 {GUIDE_MIN_SECS} 秒，会被下一段切断）', short_long)
+report('缺少动作音频（讲解 / _短 / _名，缺的会静默跳过）', missing)
+report(f'短提示太长（应是一句话，> {SHORT_MAX} 秒）', short_long)
 report('缺少公共短句 sys/（缺的会静默跳过）', no_sys)

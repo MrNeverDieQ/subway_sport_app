@@ -139,17 +139,22 @@ tl = W.build_timeline([(e, '臀腿隐形激活训练')], {})
 check('5 组动作：set 段时长', all(s['secs'] == e['duration'] for s in tl if s['kind'] == 'set'))
 check('5 组动作：rest 段时长', all(s['secs'] == e['rest'] for s in tl if s['kind'] == 'rest'))
 
-# 7) 引导时长：详细 = 讲解时长 + 余量（未知时取默认），简短 = 最小值；同一动作第二次出现按简短
-from data import audio_meta
-d = audio_meta.duration(e['audio'])
-exp = max(W.GUIDE_MIN_SECS, (int(-(-d // 1)) if d else W.DEFAULT_GUIDE_SECS) + W.GUIDE_EXTRA_SECS)
-check('详细引导时长 = ceil(讲解) + 余量', W.guide_secs(e, W.DETAILED) == exp, (W.guide_secs(e, W.DETAILED), d))
-check('简短引导时长 = 最小值', W.guide_secs(e, W.SHORT) == W.GUIDE_MIN_SECS)
-check('无音频条目：详细也只留最小值', W.guide_secs({'name': 'x', 'sets': 1, 'duration': 10, 'rest': 0}, W.DETAILED) == W.GUIDE_MIN_SECS)
+# 7) 引导时长：说完（放松 + 下一个动作 + 名 + 讲解/短提示）+ 停顿 + 倒数；同一动作第二次出现按简短
+from data import audio_meta, voice_script as V
+import math
+def expected(e, detailed):
+    clips = [audio_meta.sys_clip('放松'), audio_meta.sys_clip('下一个动作'), V.name_clip(e),
+             e['audio'] if detailed else audio_meta.short_variant(e['audio'])]
+    return int(math.ceil(sum(V.clip_secs(c) for c in clips) + V.CLIP_GAP * 3 + V.GUIDE_PAUSE_SECS + V.COUNTDOWN_SECS))
+check('详细引导时长 = ceil(说完 + 停顿 + 倒数)', W.guide_secs(e, W.DETAILED) == expected(e, True), (W.guide_secs(e, W.DETAILED), expected(e, True)))
+check('简短引导时长 = ceil(说完短提示 + 停顿 + 倒数)', W.guide_secs(e, W.SHORT) == expected(e, False), (W.guide_secs(e, W.SHORT), expected(e, False)))
+check('详细 > 简短', W.guide_secs(e, W.DETAILED) > W.guide_secs(e, W.SHORT))
+check('无音频条目：只留最小值', W.guide_secs({'name': 'x', 'sets': 1, 'duration': 10, 'rest': 0}, W.DETAILED) == W.GUIDE_MIN_SECS)
+check('倒数 5 声前至少留 1 秒停顿：guide 秒数 ≥ 讲解时长 + 6', W.guide_secs(e, W.DETAILED) >= (audio_meta.duration(e['audio']) or 0) + 6)
 tl2 = W.build_timeline([(e, 'B'), (e, 'B')], {'B': W.DETAILED})
 guides = [s for s in tl2 if s['kind'] == 'guide']
 check('同一动作第二次出现 → 简短', guides[0]['mode'] == W.DETAILED and guides[1]['mode'] == W.SHORT, [g['mode'] for g in guides])
-check('第二次出现的 guide 吸收 rest', guides[1]['secs'] == max(e['rest'], W.GUIDE_MIN_SECS), guides[1]['secs'])
+check('第二次出现的 guide 吸收 rest', guides[1]['secs'] == max(e['rest'], W.guide_secs(e, W.SHORT)), guides[1]['secs'])
 
 if errors:
     print('\n'.join(errors)); print(f'\nPLAN TESTS FAILED ({len(errors)})'); sys.exit(1)

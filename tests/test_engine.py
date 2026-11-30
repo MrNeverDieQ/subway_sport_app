@@ -14,7 +14,8 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 
 from data import audio_meta, history
 from data.workouts import build_plan, Plan, DETAILED, SHORT
-from core.engine import Engine, REST_CLIP, FINISH_CLIP, guide_clips
+from core.engine import Engine, REST_CLIP, FINISH_CLIP
+from data import voice_script as V
 from core.session_files import SessionFiles
 from core import service_loop
 
@@ -30,10 +31,12 @@ def check(desc, cond, detail=None):
 class FakePlayer:
     """记录调用；poll() 时把串播"立刻播完"并触发 then。"""
     def __init__(self):
-        self.calls = []; self.beeps = []; self.loops = []; self.stopped = 0
+        self.calls = []; self.says = []; self.beeps = []; self.loops = []; self.stopped = 0
         self.last_clips = []; self._then = None; self._busy = False
     def play_sequence(self, clips, then=None):
         self.stop(); self.last_clips = list(clips); self.calls.append(list(clips)); self._then = then; self._busy = True
+    def say(self, clips):
+        self.last_clips = list(clips); self.says.append(list(clips))
     def start_loop(self, rel, delay=0): self.loops.append(rel)
     def beep(self, final=False): self.beeps.append('final' if final else 'beep')
     def stop(self): self.stopped += 1; self._then = None; self._busy = False
@@ -61,23 +64,47 @@ def run_engine(plan, skips_at=()):
 
 
 # ------------------------------------------------------------ 1. 引擎：完整方案
+SYS = audio_meta.sys_clip
 plan = build_plan(10, '力量训练', mode=DETAILED)
 e, p, starts = run_engine(plan)
 check('完整跑完：finished', e.finished)
 check('真实秒数 = 计划总秒数', e.real_secs == plan.total_secs, f'{e.real_secs} vs {plan.total_secs}')
 check('每段开始 remaining = 段时长', all(starts[i] == plan.timeline[i]['secs'] for i in starts))
-check('完成时播 训练完成', p.last_clips == [FINISH_CLIP], p.last_clips)
+check('完成时播 放松+训练完成', p.last_clips == [FINISH_CLIP] and FINISH_CLIP == 'sys/训练完成.mp3', p.last_clips)
 check('完成后写训练记录', set(history.last_trained()) == set(plan.blocks), sorted(history.last_trained()))
-n_sets = sum(1 for s in plan.timeline if s['kind'] == 'set')
-narr = [c for c in p.calls if plan.entries[0]['audio'] in c]
-check('详细模式：讲解只在 guide 播一次', len(narr) == 1 and narr[0] == [plan.entries[0]['audio']], narr)
-beeps_per_seg = sum(1 for s in plan.timeline if s['secs'] >= 6) * 5
-check('提示音：每个 ≥6 秒的段 5 声（4 短 1 长）', len(p.beeps) == beeps_per_seg and p.beeps.count('final') == beeps_per_seg // 5,
-      f'{len(p.beeps)} vs {beeps_per_seg}')
-check('set 段开头播 开始 / 第N组', all(any(c in (['sys/开始.mp3'], ['sys/第2组.mp3'], ['sys/最后一组.mp3']) or c[0].startswith('sys/第') for c in [c]) for c in p.calls if c and c[0].startswith('sys/') and c[0] != 'sys/下一个.mp3' and c[0] != FINISH_CLIP))
-n_rest = sum(1 for s in plan.timeline if s['kind'] == 'rest')
-check('休息段播 放松提示（次数 = rest 段数）', p.calls.count([REST_CLIP]) == n_rest, f'{p.calls.count([REST_CLIP])} vs {n_rest}')
+first = plan.entries[0]
+narr = [c for c in p.calls if first['audio'] in c]
+check('详细模式：讲解只在 guide 播一次，前面是 第一个动作 + 动作名', len(narr) == 1
+      and narr[0] == [SYS('第一个动作'), V.name_clip(first), first['audio']], narr)
+tl = plan.timeline
+def counts_down(i):
+    sg = tl[i]
+    return sg['kind'] != 'guide' or (i + 1 < len(tl) and tl[i + 1]['kind'] == 'set')
+beeps_expected = sum(1 for i, sg in enumerate(tl) if sg['secs'] >= 6 and counts_down(i)) * 5
+check('提示音：每个 ≥6 秒且后面接一组的段 5 声（4 短 1 长）', len(p.beeps) == beeps_expected and p.beeps.count('final') == beeps_expected // 5,
+      f'{len(p.beeps)} vs {beeps_expected}')
+check('热身 guide 后面不是组：不倒数', any(not counts_down(i) for i in range(len(tl))))
+n_rest = sum(1 for s in tl if s['kind'] == 'rest')
+check('休息段播 休息 短句（次数 = rest 段数）', p.calls.count([REST_CLIP]) == n_rest and REST_CLIP == 'sys/休息.mp3', f'{p.calls.count([REST_CLIP])} vs {n_rest}')
+set_calls = [c for i, c in enumerate(p.calls)]
+check('每组开头播 开始', all([SYS('开始')] in p.calls for _ in [0]) and p.calls.count([SYS('开始')]) >= sum(1 for s in tl if s['kind'] == 'set' and s['set'] == 0))
+long_sets = sum(1 for s in tl if s['kind'] == 'set' and s['secs'] >= V.LONG_SET_SECS)
+check('≥20 秒的组在还剩 10 秒时说 还有十秒', p.says.count([SYS('还有十秒')]) == long_sets, f"{p.says.count([SYS('还有十秒')])} vs {long_sets}")
+long_rests = [s for s in tl if s['kind'] == 'rest' and s['secs'] >= V.MIN_REST_FOR_READY]
+ready_says = [c for c in p.says if c[0].startswith('sys/准备')]
+check('够长的休息在还剩 7 秒时说 准备第N组/准备最后一组', len(ready_says) == len(long_rests), (len(ready_says), len(long_rests)))
 check('pct 完成 = 1', e.pct == 1.0)
+
+# 第二个条目的 guide：热身之后，不说 放松；说 下一个动作 + 名 + 讲解
+g1 = next(i for i, sg in enumerate(tl) if sg['kind'] == 'guide' and i > 0)
+pg = FakePlayer(); eg = Engine(plan.to_dict(), pg, record=False); eg.seg_index = g1; eg.start()
+ex1 = plan.entries[tl[g1]['ex']]
+check('热身后的 guide：下一个动作 + 名 + 讲解（不说 放松）', pg.last_clips == [SYS('下一个动作'), V.name_clip(ex1), ex1['audio']], pg.last_clips)
+g2 = next(i for i, sg in enumerate(tl) if i > 0 and sg['kind'] == 'guide' and tl[i - 1]['kind'] == 'set')
+eg.seg_index = g2; eg._start_segment()
+ex2 = plan.entries[tl[g2]['ex']]
+check('一组之后的 guide：放松 + 下一个动作 + 名 + 讲解', pg.last_clips == [SYS('放松'), SYS('下一个动作'), V.name_clip(ex2), ex2['audio']], pg.last_clips)
+check('guide 时长 ≥ 说完 + 停顿 + 倒数', all(sg['secs'] >= V.guide_secs(plan.entries[sg['ex']], sg['mode'] == DETAILED) for sg in tl if sg['kind'] == 'guide'))
 
 # ------------------------------------------------------------ 2. 引擎：跳过语义
 plan2 = build_plan(15, '力量训练', mode=SHORT)
@@ -86,19 +113,27 @@ i = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and i + 1 < len(tl)
 p2 = FakePlayer(); e2 = Engine(plan2.to_dict(), p2, record=False); e2.seg_index = i; e2.start()
 e2.skip()
 check('跳过一组：连带跳过休息', e2.seg_index == i + 2 and e2.segment['kind'] != 'rest', f'{i}->{e2.seg_index}')
-g = next(i for i, sg in enumerate(tl) if sg['kind'] == 'guide' and i > 0)
+g = next(i for i, sg in enumerate(tl) if i > 0 and sg['kind'] == 'guide' and tl[i - 1]['kind'] == 'set')
 e2.seg_index = g; e2._start_segment()
-check('后续 guide 播 下一个 + 短提示', p2.last_clips[0] == 'sys/下一个.mp3' and len(p2.last_clips) == 2, p2.last_clips)
+exg = plan2.entries[tl[g]['ex']]
+check('简短 guide：放松 + 下一个动作 + 名 + 短提示', p2.last_clips == [SYS('放松'), SYS('下一个动作'), V.name_clip(exg), audio_meta.short_variant(exg['audio'])], p2.last_clips)
 e2.skip()
-check('跳过 guide：直接进 set，播 开始', e2.segment['kind'] == 'set' and e2.segment['set'] == 0 and p2.last_clips == ['sys/开始.mp3'], p2.last_clips)
+check('跳过 guide：直接进 set，播 开始', e2.segment['kind'] == 'set' and e2.segment['set'] == 0 and p2.last_clips == [SYS('开始')], p2.last_clips)
 r = next(i for i, sg in enumerate(tl) if sg['kind'] == 'rest')
 e2.seg_index = r; e2._start_segment()
-check('休息段播 放松提示', p2.last_clips == [REST_CLIP], p2.last_clips)
+check('休息段播 休息', p2.last_clips == [REST_CLIP], p2.last_clips)
+exr = plan2.entries[tl[r]['ex']]
+for _ in range(tl[r]['secs'] - V.REST_READY_AT):
+    e2.tick()
+exp_ready = SYS('准备最后一组') if tl[r]['set'] + 2 == exr['sets'] else SYS('准备第%d组' % (tl[r]['set'] + 2))
+check('休息还剩 7 秒：说 准备第N组', p2.says and p2.says[-1] == [exp_ready], (p2.says[-1:], exp_ready))
 e2.skip()
-check('跳过休息：进入下一组', e2.seg_index == r + 1 and e2.segment['kind'] == 'set')
+check('跳过休息：进入下一组，只说 开始（准备第N组 已在休息里说过）', e2.seg_index == r + 1 and e2.segment['kind'] == 'set' and p2.last_clips == [SYS('开始')], p2.last_clips)
+check('休息 < 8 秒时改在组开头说 第N组 + 开始', V.set_clips({'sets': 3}, 1, 5) == [SYS('第2组'), SYS('开始')]
+      and V.set_clips({'sets': 2}, 1, 0) == [SYS('最后一组'), SYS('开始')] and V.set_clips({'sets': 2}, 1, 10) == [SYS('开始')])
 e2.seg_index = len(tl) - 1; e2._start_segment(); e2.skip()
 check('跳过最后一段：完成', e2.finished and p2.last_clips == [FINISH_CLIP])
-check('跳过不计入真实秒数', e2.real_secs == 0, e2.real_secs)
+check('跳过不计入真实秒数（只算休息里 tick 过的几秒）', e2.real_secs == tl[r]['secs'] - V.REST_READY_AT, e2.real_secs)
 e3 = Engine(plan2.to_dict(), FakePlayer(), record=False); e3.start()
 for _ in range(int(0.5 * plan2.total_secs) + 1):
     e3.tick(); 
@@ -107,23 +142,29 @@ check('≥50% 时应记录', e3.should_record_on_exit())
 e4 = Engine(plan2.to_dict(), FakePlayer(), record=False); e4.start(); e4.tick()
 check('<50% 不记录', not e4.should_record_on_exit())
 
-# ------------------------------------------------------------ 3. 引擎：呼吸训练 循环音 / 第N组
+# ------------------------------------------------------------ 3. 引擎：呼吸训练 循环音 / 组内提醒不打断循环
 plan3 = build_plan(10, '呼吸训练', mode=DETAILED)
 tl = plan3.timeline
 main_i = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and plan3.entries[sg['ex']].get('audio_loop'))
 ex = plan3.entries[tl[main_i]['ex']]
 p3 = FakePlayer(); e5 = Engine(plan3.to_dict(), p3, record=False)
 e5.seg_index = main_i - 1; e5.start()
-check('呼吸：主循环前 guide 播 下一个 + 指导语', p3.last_clips == ['sys/下一个.mp3', ex['audio']], p3.last_clips)
+check('呼吸：主循环前 guide 播 下一个动作 + 名 + 指导语', p3.last_clips == [SYS('下一个动作'), V.name_clip(ex), ex['audio']], p3.last_clips)
 e5.seg_index = main_i; e5._start_segment()
-check('呼吸：第 1 组只播 开始', p3.last_clips == ['sys/开始.mp3'])
+check('呼吸：第 1 组只播 开始', p3.last_clips == [SYS('开始')])
 p3.poll()
 check('呼吸：开始 播完紧接循环音', p3.loops == [ex['audio_loop']], p3.loops)
+stopped_before = p3.stopped
+for _ in range(tl[main_i]['secs'] - V.HALFWAY_CUE_AT):
+    e5.tick()
+check('呼吸：还剩 10 秒用 say 提醒，没有 stop 循环音', p3.says[-1:] == [[SYS('还有十秒')]] and p3.stopped == stopped_before, (p3.says[-1:], p3.stopped - stopped_before))
 e5.seg_index = main_i + 2; e5._start_segment()
-check('呼吸：第 2 组播 第2组', p3.last_clips == ['sys/第2组.mp3'], p3.last_clips)
+check('呼吸：第 2 组（休息够长）只播 开始', p3.last_clips == [SYS('开始')], p3.last_clips)
 last = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and sg['ex'] == tl[main_i]['ex'] and sg['set'] == ex['sets'] - 1)
-e5.seg_index = last; e5._start_segment()
-check('呼吸：最后一组播 最后一组', p3.last_clips == ['sys/最后一组.mp3'], p3.last_clips)
+e5.seg_index = last - 1; e5._start_segment()
+for _ in range(tl[last - 1]['secs'] - V.REST_READY_AT):
+    e5.tick()
+check('呼吸：最后一组前的休息说 准备最后一组', p3.says[-1] == [SYS('准备最后一组')], p3.says[-1])
 
 # ------------------------------------------------------------ 4. Plan 往返
 d = json.loads(json.dumps(plan.to_dict(), ensure_ascii=False))

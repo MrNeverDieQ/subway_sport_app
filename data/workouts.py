@@ -1,7 +1,5 @@
-import math
-
 from .training_blocks import TRAINING_BLOCKS
-from . import audio_meta
+from . import voice_script
 
 # 力量训练块的默认顺序（没有训练记录时的优先级）
 _STRENGTH_BLOCKS = [
@@ -24,15 +22,14 @@ _DURATIONS = [10, 15, 20, 25, 30]
 _GOALS = ["力量训练", "呼吸训练"]
 
 # ---------- 语音引导模式 ----------
-#   详细引导：动作开始前先把完整讲解听完，再倒计时做动作（讲解时长计入训练时间）
-#   简短提示：动作前只播"下一个 + 一句短提示"
+#   详细引导：动作开始前先把完整讲解听完，再倒数做动作（讲解时长计入训练时间）
+#   简短提示：动作前只说"下一个动作 + 动作名 + 一句姿势提示"
 #   自动：一个训练块完成 FAMILIAR_AFTER 次后，自动从详细切到简短
 # 同一次训练里第二次出现的动作（循环第 2、3 轮）不再重复讲解，按简短处理。
+# 每段 guide 的长度 = 说完全部短句 + 停顿 + 5 声倒数（见 data/voice_script.guide_secs），短句时长来自 audio/durations.json。
 AUTO, DETAILED, SHORT = "auto", "detailed", "short"
 MODE_LABEL = {AUTO: "自动", DETAILED: "详细引导", SHORT: "简短提示"}
-GUIDE_MIN_SECS = 5        # 动作之间至少留这么久，用来播"下一个 + 短提示"
-GUIDE_EXTRA_SECS = 2      # 详细引导：讲解时长之外再留的余量（"下一个"短句 + 衔接间隔）
-DEFAULT_GUIDE_SECS = 20   # 讲解音频时长未知（没跑 tools/audio_durations.py）时的估计值
+GUIDE_MIN_SECS = 5        # 没有音频的条目之间至少留这么久
 FAMILIAR_AFTER = 3        # 一个训练块完成几次后，自动模式切到简短
 
 
@@ -57,12 +54,10 @@ def get_goals(duration):
 # ------------------------------------------------------------
 
 def guide_secs(entry, mode):
-    """一个条目在该模式下的引导时长（不含吸收上一个 rest 的部分）。"""
-    if mode == DETAILED and entry.get("audio"):
-        d = audio_meta.duration(entry["audio"])
-        base = int(math.ceil(d)) if d else DEFAULT_GUIDE_SECS
-        return max(GUIDE_MIN_SECS, base + GUIDE_EXTRA_SECS)
-    return GUIDE_MIN_SECS
+    """一个条目在该模式下的引导时长（不含吸收上一个 rest 的部分）：说完 + 停顿 + 倒数。"""
+    if not entry.get("audio"):
+        return GUIDE_MIN_SECS
+    return max(GUIDE_MIN_SECS, voice_script.guide_secs(entry, mode == DETAILED))
 
 
 def build_timeline(items, modes):

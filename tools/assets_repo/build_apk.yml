@@ -49,18 +49,22 @@ jobs:
 
       # 每台 CI 机器的调试签名都是现生成的，签名不同手机就不让"覆盖安装"，只能先卸载。
       # 所以把 debug.keystore 固定下来存在私有仓库里：第一次运行生成并提交，之后一直复用。
+      # 注意：只放到 ~/.android/ 不够——Gradle 在这台 runner 上没有去那里找，前 3 个 APK 每次签名都不同（2026-11-30 对比证书实测）。
+      # 所以构建完再用 apksigner 用这把钥匙重新签一遍（见下方 Re-sign 步骤），签名就稳定了。
       - name: Stable debug keystore
         run: |
           set -e
           mkdir -p ~/.android
           if [ -f _assets/debug.keystore ]; then
             cp _assets/debug.keystore ~/.android/debug.keystore
+            cp _assets/debug.keystore "$RUNNER_TEMP/debug.keystore"
             echo "复用仓库里的 debug.keystore"
           else
             keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android \
               -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
             cp ~/.android/debug.keystore _assets/debug.keystore
+            cp ~/.android/debug.keystore "$RUNNER_TEMP/debug.keystore"
             git -C _assets config user.name github-actions
             git -C _assets config user.email actions@github.com
             git -C _assets add debug.keystore
@@ -68,6 +72,7 @@ jobs:
             git -C _assets push
             echo "已生成并提交 debug.keystore"
           fi
+          keytool -list -v -keystore "$RUNNER_TEMP/debug.keystore" -storepass android -alias androiddebugkey | grep -E "SHA256|Valid from"
 
       - name: Put assets in place
         run: |
@@ -139,6 +144,19 @@ jobs:
           # (yes || true)：buildozer 退出后 yes 被 SIGPIPE 杀掉返回 141，pipefail 会把成功的构建判成失败（run#4 实测，APK 已生成却没上传）
           (yes 2>/dev/null || true) | buildozer android debug 2>&1 | tee build.log
           grep -E "^(Error|Traceback|# Build)" build.log || true
+
+      # 用私有仓库里固定的 debug.keystore 重新签名：手机上同一签名的新版可以直接覆盖安装，不用先卸载。
+      # apksigner 来自 buildozer 下载的 build-tools；v1+v2+v3 全签，不生成 .idsig。
+      - name: Re-sign with the stable keystore
+        run: |
+          set -e
+          APKSIGNER=$(find ~/.buildozer/android/platform/android-sdk/build-tools -name apksigner -type f | sort -V | tail -1)
+          test -n "$APKSIGNER" || { echo "::error::找不到 apksigner"; exit 1; }
+          for f in bin/*.apk; do
+            "$APKSIGNER" sign --ks "$RUNNER_TEMP/debug.keystore" --ks-key-alias androiddebugkey \
+              --ks-pass pass:android --key-pass pass:android --v4-signing-enabled false "$f"
+            "$APKSIGNER" verify --print-certs "$f" | grep -E "Verified using|SHA-256"
+          done
 
       - name: Name the APK
         run: |

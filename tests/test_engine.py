@@ -208,6 +208,35 @@ def stop_after(): return clk.t - 1000.0 > 20
 snap = service_loop.run(files.read_plan(), fp, files, stop_requested=stop_after, now=clk.now, sleep=clk.sleep)
 check('服务：宿主要求停止 → 未完成、running=False、播放器已 stop', not snap['finished'] and files.read_state()['running'] is False and fp.stopped > 0)
 
+# 停摆诊断：进程冻结（两只时钟一起跳）/ CPU 休眠（只有 boottime 跳），写进 state.diag
+class TwoClocks:
+    def __init__(self): self.t = 1000.0; self.w = 5000.0
+    def now(self): return self.t
+    def wall(self): return self.w
+    def sleep(self, dt): self.t += dt; self.w += dt
+files.begin(plan2.to_dict(), 'sess-d'); c2 = TwoClocks(); fp = FakePlayer(); log = []
+events = {'n': 0}
+def stop_d(): return c2.t - 1000.0 > 30
+_orig_sleep = c2.sleep
+def jumpy_sleep(dt):
+    _orig_sleep(dt); events['n'] += 1
+    if events['n'] == 40: c2.t += 12.0; c2.w += 12.0        # 进程被冻结 12 秒：两只时钟一起跳
+    if events['n'] == 200: c2.w += 5.0                      # CPU 休眠 5 秒：monotonic 不走、boottime 走
+snap = service_loop.run(files.read_plan(), fp, files, stop_requested=stop_d, now=c2.now, sleep=jumpy_sleep, wall=c2.wall, log=log.append)
+dg = files.read_state().get('diag') or {}
+check('诊断：记到 2 次停摆（1 冻结 + 1 休眠），总时长 ≈ 17s', dg.get('stalls') == 2 and dg.get('frozen') == 1 and dg.get('suspended') == 1 and abs(dg.get('stall_secs', 0) - 17.0) < 0.5, dg)
+check('诊断：最近一次是 suspended 并带上下文', dg.get('last', {}).get('kind') == 'suspended' and 'real_secs' in dg.get('last', {}) and 'seg' in dg.get('last', {}), dg.get('last'))
+check('诊断：logcat 有 stall 行', sum(1 for l in log if l.startswith('stall: ')) == 2 and any(l.startswith('stall summary') for l in log), [l for l in log if 'stall' in l])
+mon = service_loop.StallMonitor(lambda: 0.0, lambda: 0.0)
+check('诊断：正常步长不算停摆', mon.check() is None and mon.summary()['stalls'] == 0)
+check('诊断：描述为空 / 有内容', service_loop.describe_diag({}) == '' and service_loop.describe_diag({'stalls': 0}) == ''
+      and '服务停摆 2 次' in service_loop.describe_diag(dg) and 'CPU 休眠 1 次' in service_loop.describe_diag(dg), service_loop.describe_diag(dg))
+check('诊断：音频计数单独成段', '音频：保活音重启 3' in service_loop.describe_diag({'stalls': 0, 'audio': {'keepalive_restarts': 3}}))
+# 假时钟但没传 wall：不应拿真实时间去比（上面 FakeClock 跑完整场也不该记停摆）
+files.begin(plan2.to_dict(), 'sess-e'); clk = FakeClock()
+service_loop.run(files.read_plan(), FakePlayer(), files, now=clk.now, sleep=clk.sleep)
+check('诊断：假时钟整场无停摆', (files.read_state().get('diag') or {}).get('stalls') == 0, files.read_state().get('diag'))
+
 # ------------------------------------------------------------ 6. 真实线程：UI 端协议 ↔ 服务端
 files.begin(plan2.to_dict(), 'sess-3')
 fp = FakePlayer()

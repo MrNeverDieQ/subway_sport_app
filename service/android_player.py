@@ -9,6 +9,10 @@
 # 保活静音：Android 的音频输出几秒没声就进 standby，下一声要先把输出通路唤醒，首个提示音会晚
 # 一两百毫秒——真机上表现为"倒数 5 和 4 之间比别的间隔短"（2026-11-30 实测）。整个训练期间循环播
 # 一段静音（audio/silence.wav），输出通路一直醒着，每个提示音的延迟就一致了。
+#
+# 自愈与诊断（2026-11-30，真机"首次锁屏偶发中断"）：每秒检查一次保活音和循环音还在不在播，被系统停掉就
+# 重新 start；串播里"到了估算时长还在播"（音频管道卡住）和"没播够就停了"（被掐断）分别计数。
+# 计数由 diag() 返回，服务主循环并进 state.json 给 UI 显示，排查时用。
 # ============================================================
 
 import os
@@ -26,6 +30,8 @@ CLIP_GAP = 0.3              # 连续短句之间的间隔（秒）
 CLIP_SLACK = 1.0            # 超过估算时长 + 余量就强制推进
 CLIP_FALLBACK_LEN = 3.0     # 拿不到时长时按这个估
 MIN_PLAY = 0.3              # 刚 start() 的头几百毫秒 isPlaying 可能还没稳定，不据此判完
+CUT_TOLERANCE = 0.6         # isPlaying 变 False 时比估算时长短了这么多以上，算"被掐断"
+HEALTH_EVERY = 1.0          # 多久检查一次保活音 / 循环音是否还在播
 KEEPALIVE_CLIP = 'silence.wav'
 
 
@@ -37,9 +43,13 @@ class MediaPlayerPlayer:
         self._then = None
         self._next_at = None
         self._clip_started = 0.0
+        self._clip_len = 0.0
         self._deadline = 0.0
         self._loop = None
+        self._loop_rel = None
+        self._next_health = 0.0
         self.last_clips = []
+        self._diag = {'clip_timeouts': 0, 'clip_cut': 0, 'keepalive_restarts': 0, 'loop_restarts': 0}
         self._beep = self._prepare(audio_meta.audio_path('beep.wav'))
         self._beep_final = self._prepare(audio_meta.audio_path('beep_final.wav'))
         self._keepalive = self._start_keepalive()
@@ -138,7 +148,8 @@ class MediaPlayerPlayer:
             now = time.monotonic()
             self._mp = mp
             self._clip_started = now
-            self._deadline = now + self._length(rel, mp) + CLIP_SLACK
+            self._clip_len = self._length(rel, mp)
+            self._deadline = now + self._clip_len + CLIP_SLACK
             return
         then, self._then = self._then, None
         if then:
@@ -148,16 +159,60 @@ class MediaPlayerPlayer:
         now = time.monotonic()
         if self._mp is not None:
             played = now - self._clip_started
-            if now >= self._deadline or (played >= MIN_PLAY and not self._is_playing(self._mp)):
+            done = False
+            if now >= self._deadline:
+                done = True
+                if self._is_playing(self._mp):          # 到点还在播：音频管道卡住 / 被系统暂停过
+                    self._diag['clip_timeouts'] += 1
+                    self.log('clip timeout: still playing after %.1fs (len %.1fs)' % (played, self._clip_len))
+            elif played >= MIN_PLAY and not self._is_playing(self._mp):
+                done = True
+                if played < self._clip_len - CUT_TOLERANCE:
+                    self._diag['clip_cut'] += 1
+                    self.log('clip cut: stopped after %.1fs of %.1fs' % (played, self._clip_len))
+            if done:
                 self._release(self._mp)
                 self._mp = None
                 self._next_at = now + CLIP_GAP
         elif self._next_at is not None and now >= self._next_at:
             self._start_next()
+        if now >= self._next_health:
+            self._next_health = now + HEALTH_EVERY
+            self._check_health()
+
+    def _check_health(self):
+        """保活音 / 循环音都是 looping 的，正常情况下一直在播；不在播就是被系统停了，重新拉起。"""
+        if self._keepalive is not None and not self._is_playing(self._keepalive):
+            self._diag['keepalive_restarts'] += 1
+            self.log('keepalive stopped by system, restarting')
+            if not self._restart(self._keepalive):
+                self._release(self._keepalive)
+                self._keepalive = self._start_keepalive()
+        if self._loop is not None and not self._is_playing(self._loop):
+            self._diag['loop_restarts'] += 1
+            self.log('loop stopped by system, restarting %s' % (self._loop_rel,))
+            if not self._restart(self._loop):
+                rel = self._loop_rel
+                self._release(self._loop)
+                self._loop = None
+                if rel:
+                    self.start_loop(rel)
+
+    @staticmethod
+    def _restart(mp):
+        try:
+            mp.start()
+            return True
+        except Exception:
+            return False
+
+    def diag(self):
+        return dict(self._diag)
 
     def start_loop(self, rel, delay=0):
         self._release(self._loop)
         self._loop = None
+        self._loop_rel = None
         if not audio_meta.exists(rel):
             return
         mp = self._prepare(audio_meta.audio_path(rel), looping=True)
@@ -166,6 +221,7 @@ class MediaPlayerPlayer:
         try:
             mp.start()
             self._loop = mp
+            self._loop_rel = rel
         except Exception as e:
             self.log('loop start failed %s: %r' % (rel, e))
             self._release(mp)
@@ -188,6 +244,7 @@ class MediaPlayerPlayer:
         self._mp = None
         self._release(self._loop)
         self._loop = None
+        self._loop_rel = None
         for mp in (self._beep, self._beep_final):
             if mp is not None:
                 try:

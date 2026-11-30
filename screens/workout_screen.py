@@ -8,6 +8,7 @@ from kivy.uix.label import Label
 from kivy.uix.video import Video
 
 from core.engine import is_detailed
+from core.service_loop import describe_diag
 from data import history
 from screens.workout_session import make_session, LocalSession, ServiceSession
 from components.theme import (
@@ -77,6 +78,7 @@ class WorkoutScreen(Screen):
         self.timeline = []
         self._rendered_seg = None
         self._pct = 0.0
+        self._fallback_note = ''
         self._build_ui()
         Window.bind(on_resize=self._on_resize)
 
@@ -110,6 +112,7 @@ class WorkoutScreen(Screen):
         self.cue_card.radius = hs(22)
         self.cue_label.font_size = fs(15)
         self.next_lbl.font_size = fs(12)
+        self.diag_lbl.font_size = fs(11)
         self.btn_row.height = hs(52)
         self.btn_row.spacing = hs(10)
         self.next_btn.font_size = fs(16)
@@ -180,6 +183,8 @@ class WorkoutScreen(Screen):
         self.next_lbl = auto_label('', fs(12), TEXT_SEC)
         self.cue_card.add_widget(self.cue_label)
         self.cue_card.add_widget(self.next_lbl)
+        # 服务端诊断（停摆 / 音频异常）：平时不存在，出现异常才挂进卡片，见 _render_diag
+        self.diag_lbl = auto_label('', fs(11), WARNING)
         root.add_widget(self.cue_card)
 
         # 按钮
@@ -302,6 +307,8 @@ class WorkoutScreen(Screen):
         self.workout_finished = False
         self._rendered_seg = None
         self._pct = 0.0
+        self._fallback_note = ''
+        self._set_diag('')
         self.next_btn.text = '跳过'
         self.next_btn.gradient = None
         self.next_btn.bg_color = list(SURFACE2)
@@ -323,6 +330,8 @@ class WorkoutScreen(Screen):
         if session is not self.session:
             return
         from_seg, real_secs = session.seg_index, session.real_secs
+        # 兜底本身也是要让用户看到的诊断信息（服务的 diag 会随旧会话一起消失，换成这一行）
+        self._fallback_note = '诊断  %s，已改用进程内播放（锁屏后会暂停）' % reason
         self.session = LocalSession(self.plan, on_change=self._on_session_change, player=self.player)
         self._rendered_seg = None
         self.session.start(from_seg=from_seg, real_secs=real_secs)
@@ -330,6 +339,7 @@ class WorkoutScreen(Screen):
     def _on_session_change(self, session):
         if session is not self.session:
             return
+        self._set_diag(describe_diag(session.diag) or self._fallback_note)
         if session.finished:
             if not self.workout_finished:
                 self._render_finish()
@@ -341,6 +351,16 @@ class WorkoutScreen(Screen):
             self._rendered_seg = session.seg_index
             {'guide': self._render_guide, 'set': self._render_set, 'rest': self._render_rest}[seg['kind']](seg)
         self._render_tick(session, seg)
+
+    def _set_diag(self, text):
+        """有诊断文字就显示在提示卡片底部，没有就把标签摘掉（空标签也会占一份 spacing）。"""
+        if text == self.diag_lbl.text and bool(text) == (self.diag_lbl.parent is not None):
+            return
+        self.diag_lbl.text = text
+        if text and self.diag_lbl.parent is None:
+            self.cue_card.add_widget(self.diag_lbl)
+        elif not text and self.diag_lbl.parent is not None:
+            self.cue_card.remove_widget(self.diag_lbl)
 
     def _on_next_press(self, *args):
         if self.workout_finished or self.session is None:

@@ -21,7 +21,7 @@ from data.workouts import Plan
 NOTIFY_TITLE = '地铁健身'
 NOTIFY_TEXT = '训练进行中，锁屏也会继续播放'
 
-_STATE_KEYS = ('seg_index', 'remaining', 'real_secs', 'finished', 'started')
+_STATE_KEYS = ('seg_index', 'remaining', 'real_secs', 'finished', 'started', 'diag')
 
 
 class Session:
@@ -54,6 +54,11 @@ class Session:
     @property
     def finished(self):
         return self.state['finished']
+
+    @property
+    def diag(self):
+        """服务端的停摆 / 音频异常计数（见 core/service_loop.py）；进程内会话没有，返回 {}。"""
+        return self.state.get('diag') or {}
 
     @property
     def segment(self):
@@ -160,6 +165,7 @@ class ServiceSession(Session):
     kind = 'service'
     POLL = 0.25
     START_TIMEOUT = 6.0
+    RESUME_GRACE = 2.0      # UI 进程自己被挂起过（锁屏）刚回来时，给服务这么久追上 state.json 再判失联
 
     def __init__(self, plan, on_change=None, files=None, session_id=None,
                  on_fail=None, start_service=None, stop_service=None):
@@ -178,6 +184,8 @@ class ServiceSession(Session):
         self._launch_ev = None
         self._failed = False
         self._stopped = False
+        self._last_poll = None
+        self._grace_until = 0.0
 
     @property
     def state(self):
@@ -247,6 +255,12 @@ class ServiceSession(Session):
     def _poll(self, dt=0):
         if self._failed or self._stopped:
             return
+        now = time.time()
+        if self._last_poll is not None and now - self._last_poll > STALE_SECS:
+            # 轮询之间隔了这么久，说明是 UI 进程自己被挂起了（锁屏）。服务若同时被冻结，解锁后
+            # 两个进程谁先醒不确定；先给服务一点时间把 state.json 追上，别把它误判成失联换成进程内播放
+            self._grace_until = now + self.RESUME_GRACE
+        self._last_poll = now
         st = self.files.read_state()
         if st and st.get('session') == self.session_id:
             self._confirmed = True
@@ -257,9 +271,9 @@ class ServiceSession(Session):
                 self._cancel_poll()         # 服务播完"训练完成"会自己退出，没什么可镜像的了
             elif not st.get('running'):
                 self._fail('前台服务中途退出')
-            elif st.get('running') and time.time() - st.get('updated', 0) > STALE_SECS:
+            elif now - st.get('updated', 0) > STALE_SECS and now >= self._grace_until:
                 self._fail('前台服务失联（%.0f 秒没有更新）' % STALE_SECS)
-        elif not self._confirmed and self._started_at and time.time() - self._started_at > self.START_TIMEOUT:
+        elif not self._confirmed and self._started_at and now - self._started_at > self.START_TIMEOUT:
             self._fail('前台服务 %.0f 秒内没有响应' % self.START_TIMEOUT)
 
     def _fail(self, reason):

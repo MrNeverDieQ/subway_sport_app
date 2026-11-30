@@ -472,11 +472,42 @@ class App(app_main.SubwaySportApp):
             check("兜底：进程内会话已启动并渲染首个动作", ws.session.engine.started and ws.exercise_label.text == ws.exercises[0]['name'],
                   ws.exercise_label.text)
             check("兜底：进程内会话播了首段短句", bool(ws.player.last_clips), ws.player.last_clips)
+            check("兜底：界面显示了失联原因", '没有响应' in ws.diag_lbl.text and '进程内播放' in ws.diag_lbl.text and ws.diag_lbl.parent is ws.cue_card, ws.diag_lbl.text)
             # 服务启动直接抛异常 → 立刻退回
             use_service_session(home.plan, lambda: (_ for _ in ()).throw(RuntimeError('no service')))
             check("兜底：启动抛异常立刻退回进程内", ws.session.kind == 'local', ws.session.kind)
             ws._go_home()
             check("兜底：退出回首页", sm.current == 'home')
+            Clock.schedule_once(step9c, 0.2)
+
+        def step9c(dt):
+            # 锁屏回来：UI 自己 6 秒多没轮询、state.json 也旧 → 先宽限不换进程内；宽限过了还旧才换。
+            # 同时服务上报的 diag 要显示成一行。state 手写（不起线程），轮询也手动驱动。
+            from core.session_files import _write_json
+            files = svc['files']
+            home._select_duration(10); home._select_goal('力量训练')
+            use_service_session(home.plan, lambda: None)
+            s = ws.session; s._cancel_poll()
+            snap = {'seg_index': 1, 'remaining': 20, 'real_secs': 0, 'finished': False, 'started': True, 'version': 3,
+                    'diag': {'stalls': 1, 'stall_secs': 12.0, 'frozen': 1, 'suspended': 0,
+                             'last': {'gap': 12.0, 'kind': 'frozen', 'real_secs': 0, 'seg': 1},
+                             'audio': {'clip_timeouts': 0, 'clip_cut': 1, 'keepalive_restarts': 0, 'loop_restarts': 0}},
+                    'session': s.session_id, 'running': True, 'updated': time.time() - 10}
+            _write_json(files.state_path, snap)
+            s._last_poll = time.time() - 10                 # UI 进程刚从挂起中回来
+            s._poll()
+            check("解锁宽限：state 过期但 UI 自己刚挂起过 → 不判失联", ws.session is s and not s._failed, s._failed)
+            check("解锁宽限：镜像已对齐到服务状态", s.seg_index == 1 and s.remaining == 20, (s.seg_index, s.remaining))
+            txt = ws.diag_lbl.text
+            check("诊断行：显示停摆与音频异常", '服务停摆 1 次' in txt and '进程被系统冻结 1 次' in txt and '语音被掐断 1' in txt, txt)
+            check("诊断行：已挂进提示卡片", ws.diag_lbl.parent is ws.cue_card)
+            s._grace_until = 0.0; s._last_poll = time.time()
+            s._poll()
+            check("解锁宽限：宽限过后 state 仍过期 → 换进程内会话", ws.session is not s and ws.session.kind == 'local', ws.session.kind)
+            ws._go_home()
+            check("解锁宽限：退出回首页", sm.current == 'home')
+            ws._prepare(home.plan)
+            check("诊断行：新训练开始时清掉", ws.diag_lbl.text == '' and ws.diag_lbl.parent is None)
             Clock.schedule_once(lambda d: self.stop(), 0.2)
 
         Clock.schedule_once(step0, 0.5)

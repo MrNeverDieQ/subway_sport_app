@@ -40,6 +40,7 @@ class Engine:
         self.finished = False
         self.started = False
         self.version = 0            # 每次状态变化 +1，供镜像端判断是否需要刷新
+        self._announced = False     # 休息里已经说过"准备，第N组"（组开头就只说"开始"）
 
     # ------------------------------------------------------------ 只读状态
 
@@ -98,6 +99,8 @@ class Engine:
         cue = self._mid_cue()
         if cue:
             self.player.say(cue)
+            if self.segment['kind'] == REST:
+                self._announced = True
         if self._counts_down():
             if self.remaining == 1:
                 self.player.beep(final=True)
@@ -156,9 +159,9 @@ class Engine:
             return voice_script.guide_clips(ex, is_detailed(seg, ex), first=self.seg_index == 0,
                                             after_set=prev is not None and prev['kind'] == SET)
         if seg['kind'] == SET:
-            prev = self._prev()
-            rest_before = prev['secs'] if prev is not None and prev['kind'] == REST else 0
-            return voice_script.set_clips(ex, seg['set'], rest_before)
+            announced, self._announced = self._announced, False
+            return voice_script.set_clips(ex, seg['set'], announced)
+        self._announced = False
         return voice_script.rest_clips()
 
     def _start_segment(self):

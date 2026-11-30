@@ -348,8 +348,12 @@ class App(app_main.SubwaySportApp):
             main = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and ws.exercises[sg['ex']].get('audio_loop'))
             ex = ws.exercises[tl[main]['ex']]
             # 第 2 组 / 最后一组：休息 ≥8 秒，第几组在休息里预告（准备第N组），组开头只说 开始
+            jump(ws, main + 1)
+            for _ in range(tl[main + 1]['secs']):
+                ws.session.engine.tick()
+            check("呼吸：休息里预告过 → 第 2 组只播 开始", ws.seg_index == main + 2 and ws.player.last_clips == ['sys/开始.mp3'], (ws.seg_index, ws.player.last_clips))
             jump(ws, main + 2)
-            check("呼吸：第 2 组（休息够长）只播 开始", ws.player.last_clips == ['sys/开始.mp3'], ws.player.last_clips)
+            check("呼吸：直接跳进第 2 组（没听到预告）→ 第2组 + 开始", ws.player.last_clips == ['sys/第2组.mp3', 'sys/开始.mp3'], ws.player.last_clips)
             last = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and sg['ex'] == tl[main]['ex'] and sg['set'] == ex['sets'] - 1)
             jump(ws, last - 1)
             check("呼吸：最后一组前的休息播 休息", ws.player.last_clips == ['sys/休息.mp3'], ws.player.last_clips)

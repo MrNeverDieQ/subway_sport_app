@@ -107,7 +107,7 @@ check('一组之后的 guide：放松 + 下一个动作 + 名 + 讲解', pg.last
 check('guide 时长 ≥ 说完 + 停顿 (+ 倒数)', all(sg['secs'] >= V.guide_secs(plan.entries[sg['ex']], sg['mode'] == DETAILED, countdown=counts_down(i)) for i, sg in enumerate(tl) if sg['kind'] == 'guide'))
 
 # ------------------------------------------------------------ 2. 引擎：跳过语义
-plan2 = build_plan(15, '力量训练', mode=SHORT)
+plan2 = build_plan(30, '力量训练', mode=SHORT)       # 含胸部块：既有 10 秒也有 15 秒的组间休息
 tl = plan2.timeline
 i = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and i + 1 < len(tl) and tl[i + 1]['kind'] == 'rest')
 p2 = FakePlayer(); e2 = Engine(plan2.to_dict(), p2, record=False); e2.seg_index = i; e2.start()
@@ -119,7 +119,7 @@ exg = plan2.entries[tl[g]['ex']]
 check('简短 guide：放松 + 下一个动作 + 名 + 短提示', p2.last_clips == [SYS('放松'), SYS('下一个动作'), V.name_clip(exg), audio_meta.short_variant(exg['audio'])], p2.last_clips)
 e2.skip()
 check('跳过 guide：直接进 set，播 开始', e2.segment['kind'] == 'set' and e2.segment['set'] == 0 and p2.last_clips == [SYS('开始')], p2.last_clips)
-r = next(i for i, sg in enumerate(tl) if sg['kind'] == 'rest')
+r = next(i for i, sg in enumerate(tl) if sg['kind'] == 'rest' and sg['secs'] >= V.MIN_REST_FOR_READY)
 e2.seg_index = r; e2._start_segment()
 check('休息段播 休息', p2.last_clips == [REST_CLIP], p2.last_clips)
 exr = plan2.entries[tl[r]['ex']]
@@ -129,11 +129,22 @@ exp_ready = SYS('准备最后一组') if tl[r]['set'] + 2 == exr['sets'] else SY
 check('休息还剩 7 秒：说 准备第N组', p2.says and p2.says[-1] == [exp_ready], (p2.says[-1:], exp_ready))
 e2.skip()
 check('跳过休息：进入下一组，只说 开始（准备第N组 已在休息里说过）', e2.seg_index == r + 1 and e2.segment['kind'] == 'set' and p2.last_clips == [SYS('开始')], p2.last_clips)
-check('休息 < 8 秒时改在组开头说 第N组 + 开始', V.set_clips({'sets': 3}, 1, 5) == [SYS('第2组'), SYS('开始')]
-      and V.set_clips({'sets': 2}, 1, 0) == [SYS('最后一组'), SYS('开始')] and V.set_clips({'sets': 2}, 1, 10) == [SYS('开始')])
+check('休息里没说过 准备第N组 时改在组开头说 第N组 + 开始', V.set_clips({'sets': 3}, 1, False) == [SYS('第2组'), SYS('开始')]
+      and V.set_clips({'sets': 2}, 1, False) == [SYS('最后一组'), SYS('开始')] and V.set_clips({'sets': 2}, 1, True) == [SYS('开始')])
+# 提前跳过休息（还没到 准备第N组）→ 组开头补说 第N组
+e2.seg_index = r; e2._start_segment(); e2.tick(); e2.skip()
+check('提前跳过休息：组开头说 第N组 + 开始', e2.segment['kind'] == 'set' and p2.last_clips == [SYS(audio_meta.set_clip(tl[r]['set'] + 2, exr['sets'])), SYS('开始')], p2.last_clips)
+short_rest = next((i for i, sg in enumerate(tl) if sg['kind'] == 'rest' and sg['secs'] < V.MIN_REST_FOR_READY), None)
+if short_rest is not None:
+    e2.seg_index = short_rest; e2._start_segment(); n_says = len(p2.says)
+    for _ in range(tl[short_rest]['secs'] - 1):
+        e2.tick()
+    check('短休息里不说 准备第N组', len(p2.says) == n_says, p2.says[n_says:])
+    e2.tick()
+    check('短休息后的组开头说 第N组 + 开始', e2.segment['kind'] == 'set' and len(p2.last_clips) == 2 and p2.last_clips[1] == SYS('开始'), p2.last_clips)
 e2.seg_index = len(tl) - 1; e2._start_segment(); e2.skip()
 check('跳过最后一段：完成', e2.finished and p2.last_clips == [FINISH_CLIP])
-check('跳过不计入真实秒数（只算休息里 tick 过的几秒）', e2.real_secs == tl[r]['secs'] - V.REST_READY_AT, e2.real_secs)
+check('跳过不计入真实秒数（只算休息里 tick 过的几秒）', e2.real_secs == tl[r]['secs'] - V.REST_READY_AT + 1 + (tl[short_rest]['secs'] if short_rest is not None else 0), e2.real_secs)
 e3 = Engine(plan2.to_dict(), FakePlayer(), record=False); e3.start()
 for _ in range(int(0.5 * plan2.total_secs) + 1):
     e3.tick(); 
@@ -158,8 +169,11 @@ stopped_before = p3.stopped
 for _ in range(tl[main_i]['secs'] - V.HALFWAY_CUE_AT):
     e5.tick()
 check('呼吸：还剩 10 秒用 say 提醒，没有 stop 循环音', p3.says[-1:] == [[SYS('还有十秒')]] and p3.stopped == stopped_before, (p3.says[-1:], p3.stopped - stopped_before))
-e5.seg_index = main_i + 2; e5._start_segment()
-check('呼吸：第 2 组（休息够长）只播 开始', p3.last_clips == [SYS('开始')], p3.last_clips)
+e5.seg_index = main_i + 1; e5._start_segment()
+for _ in range(tl[main_i + 1]['secs']):
+    e5.tick()
+check('呼吸：休息里说了 准备第2组', [SYS('准备第2组')] in p3.says, p3.says[-2:])
+check('呼吸：第 2 组（休息里已预告）只播 开始', e5.seg_index == main_i + 2 and p3.last_clips == [SYS('开始')], p3.last_clips)
 last = next(i for i, sg in enumerate(tl) if sg['kind'] == 'set' and sg['ex'] == tl[main_i]['ex'] and sg['set'] == ex['sets'] - 1)
 e5.seg_index = last - 1; e5._start_segment()
 for _ in range(tl[last - 1]['secs'] - V.REST_READY_AT):

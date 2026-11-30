@@ -39,7 +39,8 @@ COUNTDOWN_SECS = 5          # 段末倒数提示音的声数（remaining 5..1）
 GUIDE_PAUSE_SECS = 1        # 讲解说完到倒数开始之间至少留的停顿
 LONG_SET_SECS = 20          # 组时长 ≥ 这个值才说「还有十秒，保持」
 HALFWAY_CUE_AT = 10         # 在还剩这么多秒时说
-MIN_REST_FOR_READY = 8      # 组间休息 ≥ 这个值，才在休息里说「准备，第N组」；更短的休息改在组开头说「第N组，开始」
+MIN_REST_FOR_READY = 12     # 组间休息 ≥ 这个值，才在休息里说「准备，第N组」；更短的休息改在组开头说「第N组，开始」
+                            # （10 秒休息里「休息」3 秒 + 间隔 + 「准备第N组」1.8 秒会压到 5 秒处的第一声倒数）
 REST_READY_AT = 7           # 休息还剩这么多秒时说「准备，第N组」（说完正好接上倒数）
 
 # 时长表里没有的短句按这些估（秒）：新录音前 / durations.json 没刷新时用
@@ -90,12 +91,12 @@ def guide_clips(entry, detailed, first=False, after_set=True):
     return clips
 
 
-def set_clips(entry, set_index, rest_before):
+def set_clips(entry, set_index, announced):
     """
-    一组开始：第 1 组说"开始"；之后的组：休息够长时"准备，第N组"已在休息里说过，这里只说"开始"；
-    休息太短（或没有休息）时在这里说"第N组，开始"。
+    一组开始：第 1 组说"开始"；之后的组：休息里已经说过"准备，第N组"（announced）就只说"开始"；
+    没说过（休息太短、没有休息、或用户提前跳过了休息）就在这里说"第N组，开始"。
     """
-    if set_index == 0 or rest_before >= MIN_REST_FOR_READY:
+    if set_index == 0 or announced:
         return [audio_meta.sys_clip('开始')]
     return [audio_meta.sys_clip(audio_meta.set_clip(set_index + 1, entry['sets'])), audio_meta.sys_clip('开始')]
 

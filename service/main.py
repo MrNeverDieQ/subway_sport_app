@@ -18,7 +18,7 @@ except NameError:                       # 极少数入口方式没有 __file__�
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from core import service_loop                      # noqa: E402
+from core import asset_names, service_loop         # noqa: E402
 from core.session_files import SessionFiles, default_dir   # noqa: E402
 
 WAKELOCK_TAG = 'subwaysport:workout'
@@ -67,6 +67,7 @@ def stop_self():
 
 
 def main():
+    asset_names.repair(ROOT, log=log)       # 通常 UI 进程已经修过，这里是保险
     base = default_dir()
     if not base:
         log('no session dir, exiting')

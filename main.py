@@ -10,6 +10,10 @@ import os
 if 'ANDROID_ARGUMENT' not in os.environ:
     os.environ.setdefault('KIVY_AUDIO', 'sdl2')
 
+# p4a 解包会把中文文件名弄坏（见 core/asset_names.py），任何资源被引用之前先修一遍
+from core import asset_names                                        # noqa: E402
+asset_names.repair(os.path.dirname(os.path.abspath(__file__)), log=print)
+
 from kivy.app import App
 from kivy.uix.screenmanager import ScreenManager, FadeTransition
 from kivy.core.window import Window

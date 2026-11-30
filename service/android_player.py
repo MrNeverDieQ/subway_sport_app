@@ -4,6 +4,10 @@
 # 实现 core.engine 需要的接口 play_sequence / start_loop / beep / stop，另加 poll()：
 # 服务主循环每圈调一次 poll()，用它推进串播（不依赖 Java 回调，避免跨线程回调 Python 的麻烦）。
 # 一段播完的判定：isPlaying() 变 False（且至少播了 MIN_PLAY 秒），或超过 估算时长 + 余量。
+#
+# 保活静音：Android 的音频输出几秒没声就进 standby，下一声要先把输出通路唤醒，首个提示音会晚
+# 一两百毫秒——真机上表现为"倒数 5 和 4 之间比别的间隔短"（2026-11-30 实测）。整个训练期间循环播
+# 一段静音（audio/silence.wav），输出通路一直醒着，每个提示音的延迟就一致了。
 # ============================================================
 
 import os
@@ -21,6 +25,7 @@ CLIP_GAP = 0.3              # 连续短句之间的间隔（秒）
 CLIP_SLACK = 1.0            # 超过估算时长 + 余量就强制推进
 CLIP_FALLBACK_LEN = 3.0     # 拿不到时长时按这个估
 MIN_PLAY = 0.3              # 刚 start() 的头几百毫秒 isPlaying 可能还没稳定，不据此判完
+KEEPALIVE_CLIP = 'silence.wav'
 
 
 class MediaPlayerPlayer:
@@ -36,6 +41,7 @@ class MediaPlayerPlayer:
         self.last_clips = []
         self._beep = self._prepare(audio_meta.audio_path('beep.wav'))
         self._beep_final = self._prepare(audio_meta.audio_path('beep_final.wav'))
+        self._keepalive = self._start_keepalive()
 
     # ------------------------------------------------------------ MediaPlayer 封装
 
@@ -52,6 +58,19 @@ class MediaPlayerPlayer:
             return mp
         except Exception as e:
             self.log('load failed %s: %r' % (path, e))
+            return None
+
+    def _start_keepalive(self):
+        mp = self._prepare(audio_meta.audio_path(KEEPALIVE_CLIP), looping=True)
+        if mp is None:
+            self.log('keepalive clip missing, beeps may lag after silence')
+            return None
+        try:
+            mp.start()
+            return mp
+        except Exception as e:
+            self.log('keepalive start failed: %r' % (e,))
+            self._release(mp)
             return None
 
     @staticmethod
@@ -176,6 +195,6 @@ class MediaPlayerPlayer:
 
     def close(self):
         self.stop()
-        for attr in ('_beep', '_beep_final'):
+        for attr in ('_beep', '_beep_final', '_keepalive'):
             self._release(getattr(self, attr))
             setattr(self, attr, None)
